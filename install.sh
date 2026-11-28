@@ -15,12 +15,24 @@ else
 fi
 echo "系统: $OS"
 
-echo "==> 安装 fail2ban"
+echo "==> 安装 rsyslog（写 /var/log/auth.log，fail2ban 和巡检都要读它）"
 if [ "$OS" = "debian" ]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq && apt-get install -y -qq fail2ban >/dev/null 2>&1 || echo "fail2ban 安装失败，继续装巡检脚本"
+  apt-get update -qq
+  apt-get install -y -qq rsyslog >/dev/null 2>&1 && echo "rsyslog 已装" || echo "rsyslog 安装失败（稍后手动跑 apt-get install -y rsyslog 看报错）"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl restart rsyslog >/dev/null 2>&1 || systemctl start rsyslog >/dev/null 2>&1 || true
+  elif command -v service >/dev/null 2>&1; then
+    service rsyslog restart >/dev/null 2>&1 || true
+  fi
+  [ -f /var/log/auth.log ] || touch /var/log/auth.log
+fi
+
+echo "==> 安装 fail2ban"
+if [ "$OS" = "debian" ]; then
+  apt-get install -y fail2ban || echo "fail2ban 安装失败——上面就是报错，贴给我看"
 elif [ "$OS" = "alpine" ]; then
-  apk add --no-cache fail2ban >/dev/null 2>&1 || echo "fail2ban 安装失败，继续装巡检脚本"
+  apk add --no-cache fail2ban || echo "fail2ban 安装失败——上面就是报错，贴给我看"
 else
   echo "未知系统，跳过 fail2ban，只装巡检脚本"
 fi

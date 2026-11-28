@@ -7,23 +7,32 @@ DATE=$(date '+%Y-%m-%d %H:%M')
 BASE=/var/lib/security-monitor
 echo "===== $DATE 安全巡检 ====="
 
-# --- 日志文件 ---
+# --- 日志来源：优先 auth.log/messages，没有就用 systemd journal ---
 LOG=""
 [ -f /var/log/auth.log ] && LOG=/var/log/auth.log
 [ -z "$LOG" ] && [ -f /var/log/messages ] && LOG=/var/log/messages
+TODAY=$(date '+%b %e')
+
+# 输出今天的 sshd 日志行（文件或 journal 二选一）
+today_ssh() {
+  if [ -n "$LOG" ]; then
+    grep "$TODAY" "$LOG" 2>/dev/null
+  elif command -v journalctl >/dev/null 2>&1; then
+    journalctl -u ssh --since today --no-pager -o cat 2>/dev/null
+  fi
+}
 
 # --- 1. SSH 爆破：失败登录统计（只看当天） ---
 echo "--- 1. 失败登录（今天） ---"
-TODAY=$(date '+%b %e')
-if [ -n "$LOG" ]; then
-  FAILED=$(grep "$TODAY" "$LOG" 2>/dev/null | grep -ci 'Failed password')
+if [ -n "$LOG" ] || command -v journalctl >/dev/null 2>&1; then
+  FAILED=$(today_ssh | grep -ci 'Failed password')
   echo "失败次数: $FAILED"
   if [ "$FAILED" -gt 0 ]; then
     echo "攻击最多的 IP（前 10）："
-    grep "$TODAY" "$LOG" 2>/dev/null | grep 'Failed password' | grep -oE 'from [0-9.]+' | awk '{print $2}' | sort | uniq -c | sort -rn | head -10
+    today_ssh | grep 'Failed password' | grep -oE 'from [0-9.]+' | awk '{print $2}' | sort | uniq -c | sort -rn | head -10
   fi
 else
-  echo "没找到 auth.log 或 messages，跳过"
+  echo "没找到 auth.log、messages，也没有 journalctl，跳过（装个 rsyslog 就有了：apt-get install -y rsyslog）"
 fi
 if command -v fail2ban-client >/dev/null 2>&1; then
   echo "fail2ban 当前封禁："
@@ -32,13 +41,15 @@ fi
 
 # --- 2. 成功登录（今天） ---
 echo "--- 2. 成功登录（今天） ---"
-if [ -n "$LOG" ]; then
-  grep "$TODAY" "$LOG" 2>/dev/null | grep 'Accepted ' | sed 's/.*Accepted \([a-z]*\) for \([^ ]*\) from \([^ ]*\).*/\1 \2 <- \3/' | sort | uniq -c | sort -rn | head -10
-  SUCC=$(grep "$TODAY" "$LOG" 2>/dev/null | grep -c 'Accepted ')
+if [ -n "$LOG" ] || command -v journalctl >/dev/null 2>&1; then
+  today_ssh | grep 'Accepted ' | sed 's/.*Accepted \([a-z]*\) for \([^ ]*\) from \([^ ]*\).*/\1 \2 <- \3/' | sort | uniq -c | sort -rn | head -10
+  SUCC=$(today_ssh | grep -c 'Accepted ')
   [ "$SUCC" -eq 0 ] && echo "今天无人成功登录"
 else
   echo "跳过（无日志）"
 fi
+echo "最近 10 次登录记录（last）："
+last -n 10 2>/dev/null | head -12 || echo "（无 last 记录）"
 
 # --- 3. 新用户 ---
 echo "--- 3. 用户列表变化 ---"
